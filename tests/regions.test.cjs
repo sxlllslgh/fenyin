@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { analyze } = require('../src/regions.js');
+const { observe } = require('../src/annotations.js');
 const BLACK = [0,0,0], RED = [247,23,54];
 
 function page(width = 100, height = 120, channels = 3, xScale = 1, yScale = 1) {
@@ -79,6 +80,137 @@ test('a PDF image remains whole even with a white gutter between its panels', ()
   const chart = page().draw(12,20,10,30,RED).draw(30,20,10,30,RED)
     .draw(47,20,10,30,RED).draw(5,88,80,12);
   assert.equal(analyze(chart).rects.length, 1);
+});
+
+test('A4 report with one chart, body, footnotes and a page-sized link still splits', () => {
+  const pg = page(630,891,3,3,3);
+  for (let y=84; y<211; y+=30) pg.draw(93,y,442,14);
+  for (let y=548; y<=800; y+=23) pg.draw(98,y,435,13);
+  pg.draw(205,242,205,11,RED).draw(117,274,410,178,RED).draw(140,475,339,12);
+  const r = analyze(pg, { gapMm:6, protectedRects:[{x:.18,y:.268,w:.66,h:.285}],
+    annotations:[{id:'8R',visible:false,subtype:'Link',rect:[0,0,595.28,841.89]}] });
+  assert.equal(r.kind,'split');
+  assert.equal(r.annotations[0].part,'ignore');
+  assert.equal(membership(pg,r.rects,312,347),1);
+  for (const y of [90,210,553,785]) assert.equal(membership(pg,r.rects,210,y),0);
+});
+
+test('measure only printed changes, including white paint masking black and excluding clear pixels', () => {
+  const canvas = {width:100,height:120};
+  const viewport = {...canvas,convertToViewportRectangle:rect=>rect};
+  const rect = [0,0,100,120];
+  const ops = {beginAnnotation:1,endAnnotation:2};
+  const meta = {id:'5R',rect,subtype:'Stamp',hasAppearance:true};
+  const obs = observe([meta],viewport,canvas,ops);
+  const tracker = {record(){},take(){}};
+  const raster = page(100,120,4).draw(30,40,8,5,[0,0,0,255]);
+  const ctx = {canvas,getImageData(){return {data:raster.data.slice()}}};
+  const gfx = {ctx,imagesTracker:tracker};
+  const operatorList = {fnArray:[1,99,2],argsArray:[[meta.id,rect]]};
+  const task = {_internalRenderTask:{operatorList,gfx}};
+  assert.ok(obs.filter(task,0));
+  assert.ok(obs.filter(task,1));
+  raster.draw(30,40,8,5,[255,255,255,255]).draw(88,104,5,5,[255,0,0,0]);
+  assert.ok(obs.filter(task,2));
+  assert.equal(gfx.imagesTracker,tracker);
+  const result = obs.finish();
+  assert.equal(result.uncertain,false);
+  assert.deepEqual(result.annotations[0].box,{x:.3,y:40/120,w:.08,h:5/120});
+  assert.equal(observe([meta],viewport,canvas,ops).finish().uncertain,true);
+});
+
+test('a generated link underline supplies the only colour on the page, an empty link supplies none', () => {
+  const pg = page(), canvas = {width:pg.width,height:pg.height};
+  const viewport = {...canvas,convertToViewportRectangle:rect=>rect};
+  const link = {subtype:'Link',rect:[10,85,40,110],color:[255,0,0]};
+  const items = [{...link,id:'8R',borderStyle:{printWidth:2,underline:true}},
+    {...link,id:'4R',borderStyle:{printWidth:0}},
+    {...link,id:'9R',borderStyle:{printWidth:3,transparent:true}}];
+  const {annotations} = observe(items,viewport,canvas,{}).finish();
+  assert.equal(annotations[0].box.h,2/pg.height);
+  assert.equal(analyze(pg,{annotations:annotations.slice(1)}).kind,'blank');
+  const r = analyze(pg.draw(5,10,75,3),{annotations});
+  assert.equal(r.kind,'split');
+  assert.deepEqual(r.annotations.map(a=>a.part),['color','ignore','ignore']);
+});
+
+test('annotation ownership uses measured appearance, preserves order and ignores invisible links', () => {
+  const pg = page(100,100).draw(5,5,20,10,RED).draw(65,70,15,8);
+  const annotations = [
+    { id:'11R', subtype:'Link', rect:[0,0,500,500], visible:false },
+    { id:'12R', subtype:'Link', rect:[0,0,500,500], visible:true, box:{x:.65,y:.70,w:.15,h:.08} },
+    { id:'13R', subtype:'Stamp', rect:[30,410,120,450], visible:true, box:{x:.05,y:.05,w:.20,h:.10}, state:'On' },
+    { id:'14R', subtype:'Link', visible:false, box:{x:0,y:0,w:1,h:1} }
+  ];
+  const before = structuredClone(annotations);
+  const r = analyze(pg, { annotations });
+  assert.equal(r.kind, 'split');
+  assert.deepEqual(r.annotations, ['ignore','bw','color','ignore'].map((part,i) => ({ ...before[i], part })));
+  assert.deepEqual(annotations, before);
+  assert.equal(r.monoInkPixels, 120);
+  assert.deepEqual(analyze(pg, { annotations:[] }).annotations, []);
+});
+
+test('one annotation bridges distinct color blocks, then joins a protected image without cutting either', () => {
+  const pg = page(100,100).draw(7,10,10,10,RED).draw(42,10,10,10,RED).draw(78,10,10,10);
+  assert.equal(analyze(pg).rects.length, 2);
+  const annotations = [{ id:'21R', visible:true, box:{x:.07,y:.1,w:.45,h:.1} }];
+  const r = analyze(pg, { annotations });
+  assert.equal(r.kind, 'split');
+  assert.equal(r.rects.length, 1);
+  assert.equal(r.annotations[0].part, 'color');
+  assert.equal(membership(pg, r.rects, 31, 13), 1);
+  const protectedRects = [{ x:.5,y:.08,w:.40,h:.16 }];
+  const whole = analyze(pg, { annotations, protectedRects });
+  assert.equal(whole.kind, 'color');
+  assert.equal(whole.annotations, undefined);
+  pg.draw(2,84,80,5);
+  const joined = analyze(pg, { annotations, protectedRects });
+  assert.equal(joined.kind, 'split');
+  assert.equal(joined.monoInkPixels, 400);
+  assert.equal(joined.annotations[0].part, 'color');
+  assert.equal(membership(pg, joined.rects, 82, 13), 1);
+});
+
+test('annotation edges respect a full physical guard band even at fractional pixel positions', () => {
+  const pg = page(128,128).draw(0,0,16,16,RED).draw(22,0,12,16).draw(64,100,64,28);
+  const at = x => analyze(pg, { annotations: [
+    { id:'4R', visible:true, box:{ x:x/128, y:0, w:(34-x)/128, h:16/128 } },
+    { id:'5R', visible:true, box:{ x:.5, y:100/128, w:.5, h:28/128 } }
+  ]});
+  const exact = at(22);
+  assert.equal(exact.kind, 'split');
+  assert.deepEqual(exact.annotations.map(a => a.part), ['bw','bw']);
+  const near = at(21.9999);
+  assert.equal(near.kind, 'split');
+  assert.deepEqual(near.annotations.map(a => a.part), ['color','bw']);
+  assert.equal(near.monoInkPixels, 64*28);
+});
+
+test('missing or contradictory appearance information prevents splitting, never silently drops ink', () => {
+  const pg = page(100,100).draw(0,0,10,10,RED).draw(65,70,15,8);
+  const common = {id:'9R', visible:true};
+  const a = { ...common, box:{x:0,y:0,w:.1,h:.1} };
+  const b = { ...common, box:{x:.65,y:.7,w:.15,h:.08} };
+  for (const annotations of [[a,b], [a,a], [common], [{...a, visible:undefined}],
+    [{...common,box:{x:.65,y:.7,w:0,h:.08}}], [{...common,box:{x:.65,y:.7,w:.7,h:.08}}],
+    [{...common,box:{x:NaN,y:.7,w:.15,h:.08}}]]) {
+    const r = analyze(pg, { annotations });
+    assert.equal(r.kind, 'color');
+    assert.equal(r.reason, 'annots');
+    assert.equal(r.annotations, undefined);
+    assert.deepEqual(r.rects, []);
+  }
+});
+
+test('indistinguishable direct annotations must share a print pass', () => {
+  const pg = page(100,100).draw(0,0,10,10,RED).draw(65,70,15,8);
+  const a = { id:'annot_1', subtype:'Stamp', rect:[0,0,400,500], visible:true, box:{x:0,y:0,w:.1,h:.1} };
+  const b = { ...a, id:'annot_2', rect:[400.000001,500,0,0] };
+  const conflict = { ...b, box:{x:.65,y:.7,w:.15,h:.08} };
+  assert.equal(analyze(pg, {annotations:[a,b]}).kind, 'split');
+  assert.equal(analyze(pg, {annotations:[a,conflict]}).reason, 'annots');
+  assert.equal(analyze(pg, {annotations:[a,{...conflict,subtype:'Link'}]}).kind, 'split');
 });
 
 test('reject malformed dimensions, channels and thresholds', () => {

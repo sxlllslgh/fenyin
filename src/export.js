@@ -97,35 +97,118 @@
     return s + 'W* n\n';
   }
 
-  function copyAnnotations(page, target, copy, split) {
+  function routingError(reason) {
+    throw new Error('批注或表单' + reason + '，请改用整页彩色打印。');
+  }
+
+  // PDF.js serialises indirect references as "12R" or "12R3". Its synthetic
+  // ids for direct dictionaries are not stable across parsers. Match those as
+  // a multiset of (subtype, normalised PDF-space Rect), never by array order.
+  function annotationRouter(routes = []) {
+    const byId = new Map(), byBox = new Map();
+    const signature = (type, rect) => {
+      if (!type || rect?.length !== 4 || !Array.from(rect).every(Number.isFinite))
+        routingError('位置无效');
+      const [x,y,r,t] = rect;
+      return type + ':' + [Math.min(x,r),Math.min(y,t),Math.max(x,r),Math.max(y,t)]
+        .map(n => Math.round(n*1e5)).join(',');
+    };
+    if (!Array.isArray(routes)) routingError('分配信息无效');
+    for (const route of routes) {
+      if (!['bw','color','ignore'].includes(route?.part)) routingError('分配信息无效');
+      const {id, subtype, rect, part} = route;
+      if (/^\d+R\d*$/.test(id)) {
+        if (byId.has(id)) routingError('引用重复');
+        byId.set(id, {subtype, part});
+      } else {
+        const key = signature(subtype,rect);
+        const group = byBox.get(key);
+        if (group && group.part !== part) routingError('在同一位置存在不同的打印分配');
+        byBox.set(key, {part, left:(group?.left || 0)+1});
+      }
+    }
+    return {
+      take(ref, subtype, rect) {
+        if (ref instanceof PDFRef) {
+          const id = ref.objectNumber + 'R' + (ref.generationNumber || '');
+          const route = byId.get(id);
+          if (route) {
+            if (route.subtype !== subtype) routingError('类型与原文件不一致');
+            byId.delete(id);
+            return route.part;
+          }
+          // Never consume the route of a direct annotation at the same location.
+          return;
+        }
+        const key = signature(subtype,rect);
+        const group = byBox.get(key);
+        if (!group) return;
+        group.left--;
+        if (!group.left) byBox.delete(key);
+        return group.part;
+      },
+      finish() {
+        for (const map of [byId,byBox]) for (const route of map.values()) {
+          if (route.part !== 'ignore') routingError('分配与原文件不一致');
+        }
+      }
+    };
+  }
+
+  // A transparent hyperlink with no appearance cannot make a mark. Default
+  // borders differ across renderers, so only infer this for explicit zero width.
+  function emptyLink(a) {
+    if (a.lookup(N('Subtype')) !== N('Link') || a.has(N('AP'))) return false;
+    const style = a.lookup(N('BS')), border = a.lookup(N('Border'));
+    if (style instanceof PDFDict) return style.lookup(N('W'))?.asNumber?.() === 0;
+    return border instanceof PDFArray &&
+      (!border.size() || border.lookup(2)?.asNumber?.() === 0);
+  }
+
+  function copyAnnotations(page, target, copy, part, routes) {
     const anns = page.Annots();
-    if (!anns?.size()) return;
+    const split = part !== 'full';
+    if (!anns?.size() && !(split && routes?.length)) return;
+    const router = split ? annotationRouter(routes) : null;
     const ctx = target.context;
     const out = ctx.obj([]);
-    for (let i = 0; i < anns.size(); i++) {
+    for (let i = 0; i < (anns?.size() || 0); i++) {
       const a = anns.lookup(i);
       if (!(a instanceof PDFDict)) continue;
       const flags = a.lookup(N('F'))?.asNumber() || 0;
       if (!(flags & 4) || (flags & 3)) continue; // print bit, neither hidden nor invisible
       const type = a.lookup(N('Subtype'));
-      if (type === N('Popup')) continue;
-      const rect = a.lookup(N('Rect'))?.asRectangle();
+      if (type === N('Popup') || (split && emptyLink(a))) continue;
+      const box = a.lookup(N('Rect'));
+      if (split && (!(box instanceof PDFArray) || box.size() !== 4)) routingError('缺少有效位置');
+      const rect = box?.asRectangle();
       if (!rect?.width || !rect.height) continue;
-      if (split) throw new Error('有可打印批注或表单，请改用整页打印。');
+      let assigned;
+      if (split) {
+        assigned = router.take(anns.get(i), type?.decodeText?.(), bounds(box));
+        if (assigned === 'ignore') continue;
+        if (!assigned) routingError('无法与原文件逐一匹配');
+      }
       // Widgets without a saved appearance need a form engine. Never guess a
       // font or substitute the widget's plain-text value. Printed copies retain
       // the normal appearance as a non-interactive stamp, not a signed form.
       const widget = type === N('Widget');
-      const d = ctx.obj({});
-      if (widget) {
-        let normal = a.lookup(N('AP'))?.get(N('N'));
+      let normal;
+      if (widget || (split && a.has(N('AP')))) {
+        normal = a.lookup(N('AP'))?.get?.(N('N'));
         const appearances = page.context.lookup(normal);
         if (appearances instanceof PDFDict) {
           const state = a.lookup(N('AS'));
           normal = state && appearances.get(state);
         }
-        if (!(page.context.lookup(normal) instanceof PDFRawStream))
+        if (!(page.context.lookup(normal) instanceof PDFRawStream)) {
+          if (split) routingError('缺少可直接打印的静态外观');
           throw new Error('表单缺少可直接打印的静态外观。请先另存为含完整外观的 PDF。');
+        }
+      }
+      if (split && assigned !== part) continue;
+      const d = ctx.obj({});
+      if (widget) {
         d.set(N('Subtype'), N('Stamp'));
         d.set(N('AP'), ctx.obj({N: copy(normal)}));
       }
@@ -136,6 +219,7 @@
       }
       out.push(ctx.register(d));
     }
+    router?.finish();
     if (out.size()) target.set(N('Annots'), out);
   }
 
@@ -180,7 +264,7 @@
           }
           if (!blank) {
             const split = part !== 'full';
-            copyAnnotations(original, target, copy, split);
+            copyAnnotations(original, target, copy, part, infos?.[index-1]?.annotations);
             const contents = original.get(N('Contents'));
             if (!split) {
               if (contents) target.set(N('Contents'), copy(contents));
@@ -189,8 +273,10 @@
               const start = ctx.register(ctx.stream(path));
               suffix ||= ctx.register(ctx.stream('\nQ\n'));
               const resolved = original.Contents();
-              const body = resolved instanceof PDFArray ? resolved.asArray() : [contents];
-              if (!body.length || !body.every(v => src.context.lookup(v) instanceof PDFRawStream))
+              const body = resolved instanceof PDFArray ? resolved.asArray() : contents ? [contents] : [];
+              // A page made entirely of annotations can legally omit /Contents.
+              if ((!body.length && !target.Annots()?.size()) ||
+                  !body.every(v => src.context.lookup(v) instanceof PDFRawStream))
                 throw new Error('缺少有效的原始内容流，无法套印。');
               target.set(N('Contents'), ctx.obj([start, ...body.map(copy), suffix]));
             }

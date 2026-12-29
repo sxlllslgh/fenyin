@@ -90,8 +90,10 @@ $('offline').onclick=async()=>{
   }catch(e){toast('无法生成离线版。'+e.message)}
   finally{$('offline').disabled=false}
 };
+let pdfOps;
 async function loadPDF(source,o){
   const [viewer,worker]=await Promise.all([url('viewer').then(x=>import(x)),url('reader')]);ensure(o);
+  pdfOps=viewer.OPS;
   engine=new Worker(worker);
   transport=new viewer.PDFWorker({port:engine});
   let fail;
@@ -131,7 +133,7 @@ function imageBounds(coords){
     a.push(box);
   }return a;
 }
-async function paint(page,dpi,analysis){
+async function paint(page,dpi,analysis,items=[]){
   const v=page.getViewport({scale:1}),limit=analysis?12500000:4200000;
   const scale=Math.min(dpi/72,Math.sqrt(limit/(v.width*v.height)),8000/Math.max(v.width,v.height));
   if(!(scale>0&&isFinite(scale)))throw Error('无法解析页面尺寸');
@@ -139,11 +141,15 @@ async function paint(page,dpi,analysis){
   cv.width=Math.max(1,Math.round(vp.width));cv.height=Math.max(1,Math.round(vp.height));
   // An alpha-capable surface avoids colour fringes from LCD subpixel text.
   const ctx=cv.getContext('2d',{alpha:true,willReadFrequently:true});
-  const task=page.render({canvas:cv,canvasContext:ctx,viewport:vp,transform:[cv.width/vp.width,0,0,cv.height/vp.height,0,0],
-    background:'#ffffff',intent:'print',recordImages:analysis});
+  const observer=items.length?PrintAnnotations.observe(items,vp,cv,pdfOps):null;
+  let task;
+  task=page.render({canvas:cv,canvasContext:ctx,viewport:vp,transform:[cv.width/vp.width,0,0,cv.height/vp.height,0,0],
+    background:'#ffffff',intent:'print',recordImages:analysis,
+    operationsFilter:observer?i=>observer.filter(task,i):null});
   task.onContinue=f=>{if(globalThis.scheduler?.yield)scheduler.yield().then(f);else setTimeout(f,0)};
   await task.promise;
-  return {cv,ctx,scale,widthPt:v.width,heightPt:v.height,boxes:imageBounds(page.imageCoordinates||task.imageCoordinates)};
+  return {cv,ctx,scale,widthPt:v.width,heightPt:v.height,boxes:imageBounds(page.imageCoordinates||task.imageCoordinates),
+    ...(observer?.finish()||{annotations:[]})};
 }
 function compute(w,raster,opts,o){
   return new Promise((resolve,reject)=>{
@@ -171,12 +177,15 @@ async function analyze(source,same=false){
       let thumb,cv;
       try{
         const annotations=await page.getAnnotations({intent:'print'});ensure(o);
-        const r=await paint(page,opt.dpi,true);cv=r.cv;ensure(o);
+        const r=await paint(page,opt.dpi,true,annotations);cv=r.cv;ensure(o);
         const {widthPt,heightPt}=r;
-        const stopReason=docLayers?'layers':annotations.length?'annots':'';
+        const stopReason=docLayers?'layers':r.uncertain?'annots':'';
         const raster={data:r.ctx.getImageData(0,0,cv.width,cv.height).data,width:cv.width,height:cv.height,widthPt,heightPt};
         const guards=opt.scanPhoto?r.boxes.filter(q=>q.w<.90||q.h<.90):r.boxes;
-        const result=await compute(w,raster,{...opt,split:!stopReason,protectedRects:guards},o);ensure(o);
+        const result=await compute(w,raster,{...opt,split:!stopReason,protectedRects:guards,annotations:r.annotations},o);ensure(o);
+        result.visible=r.annotations.filter(a=>a.visible).length;
+        result.ignored=r.annotations.length-result.visible;
+        result.nativeMarks=r.annotations.filter(a=>Number.isFinite(a.nativeChroma)).length;
         if(result.kind==='mono')result.kind='bw';
         if(stopReason&&result.kind==='color')result.reason=stopReason;
         thumb=document.createElement('canvas');
@@ -340,6 +349,7 @@ function manifest(){
     '',...plan.warnings,'','黑白机设为黑白，彩色机启用彩色。文件已排好页序，请勿勾选逆序。每遍从第一页开始，仅打印一份。',
     '空白页负责传纸。首遍建议先用校准页测试。整叠翻面时，请勿逐张调整顺序。装纸时确认本遍页顶，短边翻转时正背面的页顶相反（纵向纸张）。',
     '本副本只用于打印。裁切区域外的原内容仍可能被提取，不能用作隐私遮盖或数字签名验证。',''];
+  if(scanned.some(a=>a.visible))plain.push('原稿含可打印批注。请在两台机器上使用同一阅读器，选择“文档和标记”或等效选项，勿关闭批注打印。','');
   const csv=['步骤,纸组,打印机,方式,文件页码,成品纸号,纸面,原页码,印刷内容'];
   for(const p of plan.passes){
     plain.push(p.name,p.mode+'　'+p.pages.length+' 页　'+p.sheets+' 张纸　'+p.blanks+' 个空白面',p.load);
@@ -357,7 +367,7 @@ async function exportJobs(n){
   const o=busy('export','正在读取原始内容流…');$('source').scrollIntoView({block:'nearest'});
   try{
     if(file.size>=64*1024*1024)freeReader();
-    const blob=await runJob({source:file,jobs,single:!!n,infos:scanned.map(a=>({rects:a.rects})),...(!n?manifest():{})},o);
+    const blob=await runJob({source:file,jobs,single:!!n,infos:scanned.map(a=>({rects:a.rects,annotations:a.annotations})),...(!n?manifest():{})},o);
     ensure(o);download(blob,stem()+'-'+(n?jobs[0].name:'分印包.zip'));toast('已生成 '+formatSize(blob)+' 的打印'+(n?'文件':'包'));
   }catch(e){if(job===o)warn('导出失败。'+e.message+' 可尝试减少每批张数并按步骤单独下载。')}
   finally{idle(o)}
@@ -374,7 +384,15 @@ $('extract').onclick=async()=>{
     ensure(o);download(blob,name);toast('已按原页序提取 '+group.length+' 页');
   }catch(e){if(job===o)warn('提取失败。'+e.message)}finally{idle(o)}
 };
-const reasons={isolated:'绿色框内的图文整块交给彩色机，框外由黑白机打印。框线不会印出。',empty:'未检测到可见内容，保留这一面的纸张位置。',achromatic:'未检测到超过阈值的颜色。浅色或细线可用更高精度复核。','no-gap':'彩色与其他内容之间缺少足够的安全留白，或全页均为彩色。',complex:'分区过于复杂，为避免错位，保留整页彩色。',resolution:'当前分析精度不足以确认安全间距。',layers:'此文档包含可选图层，仅按整页分配。',annots:'此页存在可打印批注或表单，仅按整页分配。'};
+const reasons={isolated:'绿色框内的图文整块交给彩色机，框外由黑白机打印。框线不会印出。',empty:'未检测到可见内容，保留这一面的纸张位置。',achromatic:'未检测到超过阈值的颜色。浅色或细线可用更高精度复核。','no-gap':'彩色与其他内容之间缺少足够的安全留白，或全页均为彩色。',complex:'分区过于复杂，为避免错位，保留整页彩色。',resolution:'当前分析精度不足以确认安全间距。',layers:'此文档包含可选图层，仅按整页分配。',annots:'无法确认批注的完整打印范围或归属，保留整页彩色。'};
+function annotationSummary(a,can){
+  if(a.reason==='annots'||!(a.visible+a.ignored))return '';
+  const colors=can?a.annotations.filter(v=>v.part==='color').length:0;
+  const detail=can&&a.visible?'（黑白 '+(a.visible-colors)+'，彩色 '+colors+'）':'';
+  return '<br>可见批注 '+a.visible+detail+
+    (a.ignored?'<br>已忽略 '+a.ignored+' 个无打印痕迹的批注或链接':'')+
+    (a.nativeMarks?'<br>其中 '+a.nativeMarks+' 个边框或图标由阅读器生成，请核对打印预览。':'');
+}
 const manualOptions=`<option value="">自动识别</option><option value="color">整页彩色</option><option value="bw">整页黑白</option>`;
 async function inspect(n){
   if(!doc){
@@ -390,7 +408,7 @@ async function inspect(n){
   modal('第 '+n+' 页 / 共 '+scanned.length+' 页',`<div class="viewer">
    <div class="paper"><span class="spinner"></span></div>
    <div><div class="row"><button class="square" id="priorPage" aria-label="前一页" ${n===1?'disabled':''}>${icon('prev')}</button>${chip(kind(a))}<button class="square" id="laterPage" aria-label="后一页" ${n===scanned.length?'disabled':''}>${icon('next')}</button></div>
-   <p class="explain">${(a.widthPt*25.4/72).toFixed(1)} × ${(a.heightPt*25.4/72).toFixed(1)} mm<br>分析精度 ${a.dpi} dpi · 位图 ${a.images} 个<br>最大色差 ${a.maxChroma} / 255</p>
+   <p class="explain">${(a.widthPt*25.4/72).toFixed(1)} × ${(a.heightPt*25.4/72).toFixed(1)} mm<br>分析精度 ${a.dpi} dpi · 位图 ${a.images} 个<br>最大色差 ${a.maxChroma} / 255${annotationSummary(a,can)}</p>
    <p class="explain">${can?reasons.isolated:overrides[n]?'已手动指定。自动识别为'+names[auto]+'。':a.kind==='split'?'整块套印已关闭。':reasons[a.reason]||''}</p>
    ${can?'<label>预览内容<select id="viewPart"><option value="zones">套印边界</option><option value="color">彩色机印刷区</option><option value="bw">黑白机印刷区</option><option value="orig">原页</option></select></label><hr>':''}
    <label>指定打印方式<select id="override">${manualOptions}</select></label>
@@ -489,7 +507,7 @@ $('help').onclick=()=>{
   <p>依照提示整叠转移，保持页顶方向。单面机印背面时可能需要整叠翻面。无须逐张重新排序。纸盒容量不足可在更多设置中限制每批张数。选择分组模式后各组从新纸开始，最后按组叠放。</p>
   <h3>适用范围</h3>
   <p>只在本机生成打印副本，不调用打印机或上传源文件。套印节约彩色机上的黑色内容用量，按彩色面计费的设备未必降低费用。限定原稿纸张尺寸和方向一致，确认纸张与设备支持重复进纸。需先用少量纸测试。</p>
-  <p>用于普通未加密 PDF。图层和可打印批注会限制套印。表单、签名、书签、附件和交互功能不保证保留。裁切只影响可见区域，不能用于隐私遮盖。浏览器可用内存仍限制超大文档，建议按批次单独下载。</p>`);
+  <p>无打印痕迹的批注和链接不占用留白。可见批注随所在区域整块打印一次。可选图层会限制套印。用于普通未加密 PDF，表单、签名、书签、附件和交互功能不保证保留。裁切不能用于隐私遮盖。超大文档建议按批次单独下载。</p>`);
 };
 $('licenses').onclick=async()=>{modal('开源许可','<pre style="white-space:pre-wrap;overflow-wrap:anywhere" id="notice"></pre>');const s=await(await inflate('licenses')).text();if($('notice'))txt('notice',s)};
 $('config').onchange=e=>{

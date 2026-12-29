@@ -9,6 +9,17 @@
   const defaults = Object.freeze({ gapMm: 6, chroma: 10, split: true, maxRects: 16 });
   const clamp = (n, high) => Math.min(high, Math.max(0, n));
 
+  // Round outwards once. Both protection and ownership use these same pixel
+  // bounds, so a fractional overlap can never turn into an apparent white gap.
+  function pixelBounds({ x, y, w, h }, width, height) {
+    return {
+      x0: clamp(Math.floor(x * width), width),
+      y0: clamp(Math.floor(y * height), height),
+      x1: clamp(Math.ceil((x + w) * width), width),
+      y1: clamp(Math.ceil((y + h) * height), height)
+    };
+  }
+
   // Only the presence of ink is approximated by tiles. Each occupied tile retains
   // its exact outer pixel bounds. The approximation can join ink, never erase it.
   function analyze({ data, width, height, widthPt, heightPt, channels }, options = {}) {
@@ -81,6 +92,20 @@
       }
     }
 
+    // Viewer-generated borders and icons may have no PDF.js canvas operators.
+    // Count one marker per such object for classification. protect() below
+    // binds its entire area to the same owner, without painting fake pixels.
+    if (Array.isArray(options.annotations)) for (const a of options.annotations) {
+      if (!a?.visible || !a.box || !Number.isFinite(a.nativeChroma)) continue;
+      const { x0, y0, x1, y1 } = pixelBounds(a.box, width, height);
+      if (!(x0 < x1 && y0 < y1)) continue;
+      const k = Math.floor(y0 / th) * cols + Math.floor(x0 / tw);
+      maxChroma = Math.max(maxChroma, a.nativeChroma);
+      counts[k]++;
+      inkPixels++;
+      if (a.nativeChroma >= chroma) { seed[k] = 1; colorPixels++; }
+    }
+
     function result(kind, reason, rects = [], monoInkPixels = 0) {
       return { kind, reason, rects, monoInkPixels, inkPixels, colorPixels, maxChroma };
     }
@@ -93,18 +118,11 @@
     // A known PDF image or drawing can be protected as one indivisible object,
     // including any white internal gutters. Virtual ink is never counted as print.
     let budget = 12000000;
-    for (const { x, y, w, h } of options.protectedRects || []) {
-      if (![x, y, w, h].every(Number.isFinite) || w < 0 || h < 0) {
-        throw new RangeError('Invalid protected rectangle');
-      }
-      const x0 = clamp(Math.floor(x * width), width);
-      const y0 = clamp(Math.floor(y * height), height);
-      const x1 = clamp(Math.ceil((x + w) * width), width);
-      const y1 = clamp(Math.ceil((y + h) * height), height);
-      if (!w || !h || x1 <= x0 || y1 <= y0) continue;
+    function protect({ x0, y0, x1, y1 }) {
+      if (x1 <= x0 || y1 <= y0) return true;
       for (let j = Math.floor(y0 / th); j * th < y1; j++) {
         for (let i = Math.floor(x0 / tw); i * tw < x1; i++) {
-          if (--budget < 0) return result('color', 'complex');
+          if (--budget < 0) return false;
           const k = j * cols + i;
           left[k] = Math.min(right[k] ? left[k] : width, Math.max(i * tw, x0));
           top[k] = Math.min(right[k] ? top[k] : height, Math.max(j * th, y0));
@@ -112,6 +130,37 @@
           bottom[k] = Math.max(bottom[k], Math.min((j + 1) * th, y1));
         }
       }
+      return true;
+    }
+    for (const rect of options.protectedRects || []) {
+      const { x, y, w, h } = rect;
+      if (![x, y, w, h].every(Number.isFinite) || w < 0 || h < 0) {
+        throw new RangeError('Invalid protected rectangle');
+      }
+      if (w && h && !protect(pixelBounds(rect, width, height))) return result('color', 'complex');
+    }
+
+    // A PDF annotation paints independently of page-content clipping. Keep its
+    // entire measured appearance together, including white space between marks.
+    // Its raw PDF /Rect may cover unrelated content (especially for links).
+    const annotations = options.annotations ?? [], areas = [];
+    if (!Array.isArray(annotations)) return result('color', 'annots');
+    for (const a of annotations) {
+      if (a?.visible === false) {
+        areas.push(null);
+        continue;
+      }
+      if (a?.visible !== true || !a.box) return result('color', 'annots');
+      const { x, y, w, h } = a.box;
+      const eps = 1e-10;
+      if (![x,y,w,h].every(Number.isFinite) || w <= 0 || h <= 0 ||
+          x < -eps || y < -eps || x + w > 1 + eps || y + h > 1 + eps) {
+        return result('color', 'annots');
+      }
+      const area = pixelBounds(a.box, width, height);
+      if (area.x1 <= area.x0 || area.y1 <= area.y0) return result('color', 'annots');
+      if (!protect(area)) return result('color', 'complex');
+      areas.push(area);
     }
 
     // Grow each chromatic seed to a whole rectangular block. If any ink comes
@@ -174,7 +223,42 @@
       const y1 = b + gy > height ? height : b + py;
       return { x: x0 / width, y: y0 / height, w: (x1 - x0) / width, h: (y1 - y0) / height };
     });
-    return result('split', 'isolated', rects, mono);
+    const out = result('split', 'isolated', rects, mono);
+    if (options.annotations == null) return out;
+
+    // Test the final unpadded block bounds. A color annotation must fit inside
+    // one block; a monochrome annotation must clear every block by a full gap.
+    // This is stricter than testing the center against the padded clipping path.
+    out.annotations = [];
+    const owners = new Map();
+    for (let i = 0; i < annotations.length; i++) {
+      const a = annotations[i], area = areas[i];
+      let part = 'ignore';
+      if (area) {
+        part = 'bw';
+        const { x0, y0, x1, y1 } = area;
+        for (const { l, t, r, b } of boxes) {
+          if (x1 + gx <= l || x0 >= r + gx || y1 + gy <= t || y0 >= b + gy) continue;
+          if (part === 'color' || x0 < l || x1 > r || y0 < t || y1 > b) return result('color', 'annots');
+          part = 'color';
+        }
+      }
+      // Match export.js. Indirect references must be unique; direct objects
+      // with the same signature are indistinguishable across PDF parsers.
+      if (/^\d+R\d*$/.test(a.id)) {
+        if (owners.has(a.id)) return result('color', 'annots');
+        owners.set(a.id, part);
+      } else if (a.subtype && a.rect?.length === 4) {
+        const [x, y, r, t] = Array.from(a.rect);
+        if (![x,y,r,t].every(Number.isFinite)) return result('color', 'annots');
+        const key = a.subtype + ':' + [Math.min(x,r), Math.min(y,t), Math.max(x,r), Math.max(y,t)]
+          .map(n => Math.round(n * 1e5)).join(',');
+        if (owners.has(key) && owners.get(key) !== part) return result('color', 'annots');
+        owners.set(key, part);
+      }
+      out.annotations.push({ ...a, part });
+    }
+    return out;
   }
 
   return Object.freeze({ defaults, analyze });

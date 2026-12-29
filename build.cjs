@@ -35,11 +35,11 @@ if (!fs.existsSync(pre) || process.argv.includes('--repack')) {
 }
 const src=file=>read('src/'+file).replaceAll('\r\n','\n');
 const vendor=JSON.parse(read(pre)),code=names=>names.map(src).join('\n;\n');
-const deps={...vendor,ink:pack(src('neutral-ink.js')),scan:pack(code(['regions.js','scan-worker.js'])),jobs:pack(code(['export.js','samples.js','archive.js','jobs-worker.js']))};
+const deps={...vendor,ink:pack(code(['neutral-ink.js','annotation-metadata.js'])),scan:pack(code(['regions.js','scan-worker.js'])),jobs:pack(code(['export.js','samples.js','archive.js','jobs-worker.js']))};
 let html=src('index.html');
 for(const [name,value] of Object.entries({
   STYLES:src('style.css'), ICONS:src('icons.svg'),
-  APP:code(['planner.js','main.js'])
+  APP:code(['planner.js','annotations.js','main.js'])
 })){
   const tag='/*'+name+'*/';
   if(html.split(tag).length!==2)throw Error('Expected one template marker: '+tag);

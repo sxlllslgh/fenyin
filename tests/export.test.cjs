@@ -115,7 +115,7 @@ test('Poppler pixel comparison at 144 dpi, four orientations, two color blocks a
     });
   });
 
-test('printable form appearance is preserved on full pages only', async () => {
+test('printable form appearance is preserved on full pages and an unassigned widget blocks a split', async () => {
   const doc = await PDFDocument.create();
   const p = doc.addPage([240,180]);
   const field = doc.getForm().createTextField('sample');
@@ -127,6 +127,123 @@ test('printable form appearance is preserved on full pages only', async () => {
   const anns=(await PDFDocument.load(out)).getPage(0).node.Annots();
   assert.equal(anns.lookup(0).get(N('Subtype')).toString(),'/Stamp');
   if (hasPoppler) assert.ok(render(src)[0].equals(render(out)[0]));
+});
+
+const onePage = part => ({pages:[{page:1,part}]});
+const routed = annotations => [{rects:[{x:0,y:0,w:1,h:.5}],annotations}];
+const refId = ref => ref.objectNumber + 'R' + (ref.generationNumber || '');
+
+// This page has no /Contents. All marks are in normal appearance streams. Two
+// co-located stamps have different IDs, one with an intentionally empty AP.
+async function annotatedPage() {
+  const doc = await PDFDocument.create(), ctx = doc.context;
+  const page = doc.addPage([300,360]);
+  const annotations = [];
+  function add(rect, ops, part, flags=4) {
+    const ap = ctx.register(ctx.flateStream(ops,{
+      Type:'XObject',Subtype:'Form',BBox:[0,0,32,32],Resources:{}
+    }));
+    const ref = ctx.register(ctx.obj({Type:'Annot',Subtype:'Stamp',F:flags,AP:{N:ap},Rect:rect}));
+    page.node.addAnnot(ref);
+    if (part) annotations.push({id:refId(ref),rect,subtype:'Stamp',part});
+  }
+  const color = [25,244,57,276];
+  add(color,'q Q\n','ignore');
+  add(color,'1 0 0 rg 2 2 28 28 re f\n','color');
+  add([24,90,56,122],'0 g 4 4 24 24 re f\n','bw');
+  add([20,182,52,214],'0 1 0 rg 0 0 32 32 re f\n',null,6); // hidden
+  add([92,180,124,212],'1 0 1 rg 0 0 32 32 re f\n',null,32); // non-printing, no view
+  const link = {Type:'Annot',Subtype:'Link',Rect:[60,100,172,228],F:4,Border:[0,0,0]};
+  page.node.addAnnot(ctx.register(ctx.obj(link))); // silent even without a route
+  const field = doc.getForm().createTextField('name');
+  field.setText('Sample');
+  field.addToPage(page,{x:87,y:42,width:136,height:27});
+  const anns = page.node.Annots(), idx = anns.size()-1;
+  const rect = anns.lookup(idx).lookup(N('Rect')).asArray().map(x=>x.asNumber());
+  annotations.push({id:refId(anns.get(idx)),rect,subtype:'Widget',part:'bw'});
+  return {src:await doc.save(), annotations:annotations.reverse()};
+}
+
+test('route print appearances by object ID, preserve bytes, stamp a widget and omit blank links',async()=>{
+  const {src,annotations}=await annotatedPage();
+  const session=await PrintExport.open(src);
+  const bw=await session.make(onePage('bw'),routed(annotations));
+  const color=await session.make(onePage('color'),routed(annotations));
+  const annots=async bytes=>(await PDFDocument.load(bytes)).getPage(0).node.Annots();
+  const original=await annots(src), mono=await annots(bw), ink=await annots(color);
+  assert.equal(mono.size(),2);
+  assert.equal(ink.size(),1);
+  const appearance=(array,i)=>array.lookup(i).lookup(N('AP')).lookup(N('N')).getContents();
+  assert.deepEqual(appearance(ink,0),appearance(original,1));
+  assert.deepEqual(appearance(mono,0),appearance(original,2));
+  assert.deepEqual(appearance(mono,1),appearance(original,original.size()-1));
+  assert.equal(mono.lookup(1).get(N('Subtype')),N('Stamp'));
+});
+
+test('Poppler print appearance comparison: annotation-only page with stamps and a static form on separate passes',
+  {skip: !hasPoppler && 'pdftoppm unavailable'},async()=>{
+    const {src,annotations}=await annotatedPage();
+    const expected=render(src)[0];
+    const session=await PrintExport.open(src);
+    const ink=async part=>render(await session.make(onePage(part),routed(annotations)))[0];
+    assert.ok(expected.equals(await ink('full')));
+    const bw=await ink('bw'),color=await ink('color');
+    assert.ok(bw.some(x=>x===0) && color.some(x=>x===0));
+    for(let i=0;i<expected.length;i++) {
+      if (bw[i] !== 255 && color[i] !== 255) assert.fail('annotation printed twice');
+      if (Math.min(bw[i],color[i]) !== expected[i]) assert.fail('annotation rendering changed');
+      if (!(i%3) && (bw[i]!==bw[i+1] || bw[i]!==bw[i+2])) assert.fail('color sent to monochrome');
+    }
+  });
+
+test('unmatched, stale, conflicting and extra routes cannot silently discard or duplicate visible annotations',async()=>{
+  const {src,annotations}=await annotatedPage(), session=await PrintExport.open(src);
+  const reject=arr=>assert.rejects(session.make(onePage('color'),routed(arr)),/批注.*整页/);
+  await reject(annotations.filter(x=>x.part!=='bw'));
+  await reject(annotations.map(x=>x.part==='color'?{...x,id:'500R'}:x));
+  await reject(annotations.map(x=>x.part==='color'?{...x,subtype:'Link'}:x));
+  await reject([...annotations,{...annotations[0],part:'color'}]);
+  await reject([...annotations,{...annotations[0],id:'505R'}]);
+});
+
+test('direct annotation dictionaries match by subtype and normalized rectangle, never list order',async()=>{
+  const doc=await PDFDocument.create(), ctx=doc.context, p=doc.addPage([300,360]);
+  p.drawRectangle({x:16,y:16,width:20,height:20});
+  const rect=[60,220,124,265];
+  const ops=['0 0 1 rg 0 0 12 12 re f','1 0 0 rg 18 18 12 12 re f'];
+  for(const content of ops) {
+    const ap=ctx.register(ctx.stream(content,{Type:'XObject',Subtype:'Form',BBox:[0,0,32,32],Resources:{}}));
+    p.node.addAnnot(ctx.obj({Type:'Annot',Subtype:'Stamp',F:4,AP:{N:ap},Rect:rect}));
+  }
+  const session=await PrintExport.open(await doc.save());
+  const a={id:'annot_1',subtype:'Stamp',part:'color',rect:[124,265,60,220]};
+  const b={...a,id:'annot_2',rect};
+  const split=async routes=>PDFDocument.load(await session.make(onePage('color'),routed(routes)));
+  assert.equal((await split([b,a])).getPage(0).node.Annots().size(),2);
+  await assert.rejects(split([a,{...b,part:'bw'}]),/批注.*整页/);
+  await assert.rejects(split([a]),/批注.*整页/);
+  await assert.rejects(split([a,{...b,rect:[61,220,124,265]}]),/批注.*整页/);
+});
+
+test('a missing indirect link cannot steal the route of a co-located direct link',async()=>{
+  const doc=await PDFDocument.create(),ctx=doc.context,p=doc.addPage([300,360]);
+  p.drawRectangle({x:25,y:25,width:40,height:6});
+  const rect=[30,222,60,252];
+  const link={Type:'Annot',Subtype:'Link',Rect:rect,Border:[0,0,0],F:4};
+  const ap=ctx.register(ctx.stream('1 0 0 rg 0 0 30 30 re f',{
+    Type:'XObject',Subtype:'Form',BBox:[0,0,30,30],Resources:{}
+  }));
+  const ref=ctx.register(ctx.obj({...link,AP:{N:ap}}));
+  p.node.addAnnot(ref);
+  p.node.addAnnot(ctx.obj(link));
+  const session=await PrintExport.open(await doc.save());
+  const direct={id:'annot_p0_1',subtype:'Link',rect,part:'ignore'};
+  const visible={id:refId(ref),subtype:'Link',rect,part:'color'};
+  await assert.rejects(session.make(onePage('color'),routed([direct])),/批注.*整页/);
+  const result=await PDFDocument.load(await session.make(onePage('color'),routed([direct,visible])));
+  const anns=result.getPage(0).node.Annots();
+  assert.equal(anns.size(),1);
+  assert.ok(anns.lookup(0).lookup(N('AP')).lookup(N('N')) instanceof PDFRawStream);
 });
 
 test('invalid pages and overlapping clips fail closed',async()=>{
