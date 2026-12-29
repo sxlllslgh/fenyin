@@ -1,0 +1,13 @@
+node_modules/
+_site/
+work/
+coverage/
+playwright-report/
+test-results/
+*.log
+*.pdf
+*.zip
+.env
+.env.*
+.DS_Store
+Thumbs.db

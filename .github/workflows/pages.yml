@@ -1,0 +1,86 @@
+name: FenYin Pages
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      publish: ${{ steps.mode.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Build self-contained static page
+        run: node build.cjs --pages
+      - name: Test imposition, colour separation and embedded PDF engine
+        env:
+          SITE_DIR: _site
+        run: node --test tests/planner.test.cjs tests/regions.test.cjs tests/site.test.cjs
+
+      # Do not run a second deployment if the owner selected a branch source.
+      - name: Check the configured Pages source
+        id: mode
+        if: github.event_name != 'pull_request' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=$(curl --silent --show-error --output "$RUNNER_TEMP/pages.json" --write-out "%{http_code}" \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --header "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/pages")
+          case "$status" in
+            200)
+              if jq -e '.build_type == "workflow"' "$RUNNER_TEMP/pages.json" >/dev/null; then
+                echo "publish=true" >> "$GITHUB_OUTPUT"
+              else
+                echo "::notice::Branch publishing is enabled. Choose main /docs to serve the checked-in page."
+              fi
+              ;;
+            404)
+              echo "::notice::Choose Settings > Pages > GitHub Actions and run this workflow again to publish."
+              ;;
+            *) echo "::error::Pages API returned HTTP $status"; exit 1 ;;
+          esac
+      - name: Upload only the generated site
+        if: steps.mode.outputs.publish == 'true'
+        uses: actions/upload-pages-artifact@v5.0.1
+        with:
+          path: _site
+
+  deploy:
+    if: needs.build.outputs.publish == 'true'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5.0.1

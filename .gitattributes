@@ -1,0 +1,4 @@
+* text=auto eol=lf
+vendor/dependencies.json -diff -text
+docs/index.html -diff -text
+THIRD_PARTY_LICENSES.txt -text -whitespace

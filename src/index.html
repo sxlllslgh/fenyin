@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="分印在你的浏览器内识别 PDF 黑白页、彩色页及可套印区域，生成适合两台打印机的单双面打印文件和装纸步骤。">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='11' fill='%233154e6'/%3E%3Cpath d='m7 25 13-7 13 7-13 7z' fill='%2391e8ea'/%3E%3Cpath d='m7 20 13-7 13 7-13 7z' fill='%2392afff'/%3E%3Cpath d='m6 15 14-8 14 8-14 8z' fill='white'/%3E%3C/svg%3E">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src blob:; font-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>分印 · PDF 打印工作台</title>
+<style>/*STYLES*/</style>
+</head>
+<body>
+/*ICONS*/
+<header class="nav"><div class="wrap row">
+  <div class="brand"><svg><use href="#i-mark"/></svg>分印</div><span class="tagline">PDF 打印工作台</span>
+  <span class="guard push"><i data-i="shield"></i>仅在本机处理</span>
+  <button class="link" id="cal"><i data-i="target"></i>走纸校准</button>
+  <button class="link" id="help"><i data-i="help"></i>使用说明</button>
+</div></header>
+<main class="wrap columns">
+ <div class="left">
+  <section id="source">
+   <div class="bar"><h2><i data-i="file"></i><span id="sourceTitle">导入文档</span></h2>
+    <button class="link blue push" id="demo"><i data-i="play"></i>试用示例</button>
+    <button class="link push" id="replace" hidden><i data-i="change"></i>更换文件</button><button class="square" aria-label="移除文件" title="移除文件" id="remove" hidden><i data-i="close"></i></button>
+   </div>
+   <input id="pdf" type="file" accept="application/pdf,.pdf" hidden>
+   <div id="drop">
+    <svg class="art" aria-hidden="true" viewBox="0 0 320 176"><use href="#i-art"/></svg>
+    <h1>拖放 PDF 文件至此</h1>
+    <p>自动识别黑白页、彩色页和可套印区域</p>
+    <button class="primary pick" id="pick"><i data-i="upload"></i>选择 PDF 文件</button>
+   </div>
+   <div id="stats" hidden></div>
+   <div id="busy" hidden><div class="row"><span class="spinner"></span><span id="activity" aria-live="polite"></span><button class="link push" id="stop">取消</button></div><progress id="meter" max="1"></progress></div>
+   <div id="warning" role="alert" hidden></div>
+   <div id="review" hidden>
+     <div class="row tabs"><div id="filters"></div><button id="batch" class="link push"><i data-i="list"></i>批量指定</button></div>
+     <div class="row extract" id="extractLine" hidden><span>按原页序提取此类完整页面，不含走纸占位。</span><button id="extract" class="link blue push"><i data-i="download"></i>提取原页</button></div>
+     <div id="grid"></div>
+     <div class="row pages"><span class="small">点击页面可放大预览、调整归类</span><div class="push row"><button class="square" id="prev" aria-label="上一组"><i data-i="prev"></i></button><span id="pagination"></span><button class="square" id="next" aria-label="下一组"><i data-i="next"></i></button></div></div>
+   </div>
+  </section>
+  <section id="queue">
+    <div class="bar"><h2><i data-i="stack"></i>打印队列</h2><span id="qty" class="minor"></span><button id="exportAll" class="primary push" disabled><i data-i="download"></i>导出打印包</button></div>
+    <div id="empty"><i data-i="print"></i><div>导入 PDF 后，这里会显示打印顺序和装纸步骤</div></div>
+    <div id="routes" hidden></div>
+  </section>
+ </div>
+ <aside>
+ <section class="settings">
+   <div class="bar"><h2><i data-i="tune"></i>打印设置</h2><button class="link push minor" id="reset"><i data-i="reset"></i>重置</button></div>
+   <fieldset id="config">
+   <div class="block first">
+    <div class="field"><b>成品模式</b><div class="switcher" id="mode"><label><input name="duplex" type="radio" value="0"><span>单面</span></label><label><input name="duplex" type="radio" value="1" checked><span>双面</span></label></div></div>
+    <label class="field" id="bindRow">装订方式<select id="binding"><option value="long">长边翻转</option><option value="short">短边翻转</option></select></label>
+   </div>
+   <div class="block">
+    <div class="field"><b>打印机能力</b><span class="small">自动双面</span></div>
+    <div id="machines"></div>
+    <button class="link blue" id="pathSettings">设置进出纸方向<i data-i="next"></i></button>
+   </div>
+   <div class="block">
+    <label class="field"><b>整块套印</b><input type="checkbox" role="switch" id="split" checked></label>
+    <p class="explain">仅当彩色区与其余内容之间有足够留白时，才将同一页交给两台机器分区打印。</p>
+    <label class="field" id="gapRow">最小留白<span class="num"><button id="less" aria-label="减小留白">−</button><input id="gap" value="6" min="2" max="20" type="number" aria-label="最小留白毫米"><span>mm</span><button id="more" aria-label="增加留白">+</button></span></label>
+   </div>
+   <details class="block adv"><summary>更多设置<i data-i="chevron"></i></summary>
+    <label class="field">打印顺序<select id="first"><option value="bw">黑白机优先</option><option value="color">彩色机优先</option></select></label>
+    <label class="field">走纸方式<select id="segment"><option value="0">整叠传递</option><option value="1">分组省空白</option></select></label>
+    <label class="field">每批纸张上限<select id="limit"><option value="0">不限制</option><option value="25">25 张</option><option value="50">50 张</option><option value="100">100 张</option><option value="200">200 张</option></select></label>
+    <label class="field">识别精度<select id="dpi"><option value="96">快速 · 96 dpi</option><option value="144" selected>标准 · 144 dpi</option><option value="216">精细 · 216 dpi</option><option value="300">细线 · 300 dpi</option></select></label>
+    <label class="field">颜色灵敏度<select id="chroma"><option value="1" selected>最高 · 色差 1</option><option value="5">高 · 色差 5</option><option value="12">常规 · 色差 12</option><option value="24">抗噪 · 色差 24</option></select></label>
+    <label class="field">整页扫描图按留白分区<input type="checkbox" role="switch" id="scanPhoto"></label>
+    <p class="explain">精度仅用于分析。色差指 RGB 最大与最小通道值之差。调高阈值可能漏掉浅色。扫描图分区仅适合白底清晰、图文分离的页面，开启后请复核边界。</p>
+   </details>
+   </fieldset>
+   <button class="primary" id="rescan" hidden>应用并重新识别</button>
+ </section>
+ <div class="quality"><i data-i="shield"></i><p><b>保留原 PDF 画质</b><br>输出沿用原始文字、矢量和图像流。分析用的预览图不会写入打印文件。</p></div>
+ </aside>
+</main>
+<footer class="wrap row"><span>分印 &nbsp; / &nbsp; 1.0</span><button id="offline" class="link push" hidden>下载离线版</button><button class="link" id="licenses">开源许可</button></footer>
+<dialog id="modal"><div class="bar"><h2 id="modalTitle"></h2><button class="square push" id="close" aria-label="关闭"><i data-i="close"></i></button></div><div id="modalContent"></div></dialog>
+<div id="toast" role="status" hidden></div>
+<noscript>请启用 JavaScript，并在最新版 Chrome 或 Edge 中打开此文件。</noscript>
+<script id="bundle" type="application/json">/*ASSETS*/</script>
+<script>
+/*APP*/
+</script>
+</body></html>

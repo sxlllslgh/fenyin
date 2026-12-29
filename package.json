@@ -1,0 +1,21 @@
+{
+  "name": "fenyin",
+  "description": "本地识别 PDF 颜色、划分套印区并编排单双面打印顺序的单页应用",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "node build.cjs",
+    "build:pages": "node build.cjs --pages",
+    "repack": "node build.cjs --repack",
+    "test": "node --test tests/*.test.cjs",
+    "browser": "node tests/browser.cjs",
+    "test:pages": "node tests/pages-browser.cjs"
+  },
+  "engines": { "node": ">=22.13.0" },
+  "devDependencies": {
+    "pdf-lib": "1.17.1",
+    "pdfjs-dist": "5.6.205",
+    "jszip": "3.10.1",
+    "playwright": "1.62.1"
+  }
+}
