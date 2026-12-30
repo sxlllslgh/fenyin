@@ -9,6 +9,21 @@ const PrintExport = require('../src/export.js');
 const N = PDFName.of;
 const hasPoppler = spawnSync('pdftoppm', ['-v']).status === 0;
 
+test('manual zones on a blank page preserve both feed slots with empty clipped streams',async()=>{
+  const src=await PDFDocument.create();
+  src.addPage([324,576]);
+  const session=await PrintExport.open(await src.save());
+  const bytes=await session.make({pages:[{page:1,part:'bw'},{page:1,part:'color'}]},
+    [{rects:[{x:.2,y:.3,w:.45,h:.15}],annotations:[]}]);
+  const out=await PDFDocument.load(bytes);
+  assert.equal(out.getPageCount(),2);
+  for(const page of out.getPages()){
+    assert.deepEqual(page.getSize(),{width:324,height:576});
+    assert.equal(page.node.Contents().size(),2);
+    assert.equal(page.node.Annots(),undefined);
+  }
+});
+
 // Relative to an offset 200 x 240 CropBox, unrotated and top-origin.
 const crops = [{x:.1, y:.1, w:.25, h:.2}, {x:.55, y:.7, w:.35, h:.2}];
 const turn = ({x,y,w,h}) => ({x:1-y-h,y:x,w:h,h:w});

@@ -32,7 +32,7 @@ function url(key){
   return sources[key]??=Promise.all(keys.map(inflate)).then(parts=>URL.createObjectURL(new Blob(parts.flatMap(p=>[p,'\n;\n']),{type:'text/javascript'})));
 }
 const canceled=new Error('canceled');
-let file=null,doc=null,reader=null,transport=null,engine=null,scanned=[],preview=0,plan=null,filter='all',chunk=0,job=null,configKey='',overrides={},dirty=false,docLayers=false,renderId=0,turn=0;
+let file=null,doc=null,reader=null,transport=null,engine=null,scanned=[],plan=null,filter='all',chunk=0,job=null,configKey='',overrides={},dirty=false,docLayers=false,renderId=0,turn=0;
 function busy(kind,caption){
   const o=job={kind,halt:null};
   for(const id of ['config','demo','batch','replace','reset','remove','rescan','exportAll','cal','help'])$(id).disabled=true;
@@ -162,6 +162,8 @@ function compute(w,raster,opts,o){
 async function analyze(source,same=false){
   if(job||!source)return;
   if(!source.size){warn('该文件为空。');return}
+  const saved=new Map();
+  if(same)for(const a of scanned)if(a.custom)saved.set(a.index,a.custom.rects);
   const o=busy('scan','正在打开文档…');
   let w;
   try{
@@ -182,7 +184,8 @@ async function analyze(source,same=false){
         const stopReason=docLayers?'layers':r.uncertain?'annots':'';
         const raster={data:r.ctx.getImageData(0,0,cv.width,cv.height).data,width:cv.width,height:cv.height,widthPt,heightPt};
         const guards=opt.scanPhoto?r.boxes.filter(q=>q.w<.90||q.h<.90):r.boxes;
-        const result=await compute(w,raster,{...opt,split:!stopReason,protectedRects:guards,annotations:r.annotations},o);ensure(o);
+        const result=await compute(w,raster,{...opt,split:!stopReason,protectedRects:guards,annotations:r.annotations,
+          savedRects:saved.get(index),uncertain:r.uncertain},o);ensure(o);
         result.visible=r.annotations.filter(a=>a.visible).length;
         result.ignored=r.annotations.length-result.visible;
         result.nativeMarks=r.annotations.filter(a=>Number.isFinite(a.nativeChroma)).length;
@@ -202,7 +205,7 @@ async function analyze(source,same=false){
     }
     ensure(o);configKey=JSON.stringify(opt);
     if(source.size>=64*1024*1024)freeReader();
-    if(same)toast('已按新参数识别，保留手动归类');
+    if(same)toast('已按新参数识别，保留手动归类并复核套印框');
   }catch(e){
     if(o===job){
       discard();file=null;overrides={};
@@ -218,7 +221,12 @@ const duplex=()=>document.querySelector('[name=duplex]:checked').value==='1';
 const analysisOptions=()=>({gapMm:+$('gap').value,dpi:+$('dpi').value,chroma:+$('chroma').value,scanPhoto:$('scanPhoto').checked});
 const settings=()=>({duplex:duplex(),first:$('first').value,segment:!!+$('segment').value,binding:$('binding').value,
   bw:{...paths.bw,duplex:$('bw').checked},color:{...paths.color,duplex:$('color').checked}});
-function kind(a){return overrides[a.index]||((a.kind==='split'&&!$('split').checked)?'color':a.kind)}
+function layout(a){return overrides[a.index]==='split'&&a.custom?.ok?a.custom:a}
+function kind(a){
+  const choice=overrides[a.index],k=choice||a.kind;
+  if(k==='split'&&(!$('split').checked||(choice==='split'&&!a.custom?.ok)))return 'color';
+  return k;
+}
 const stem=()=>file.name.replace(/\.pdf$/i,'').replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').slice(0,85);
 function refreshSource(){
   for(const id of ['drop','demo'])show(id,!file);
@@ -266,7 +274,13 @@ function steps(){
   if(total>1)out.warnings.push('分批打印时，按批次号从小到大依次叠放。每批从新纸开始，纸张编号按整份文档计算。');
   if(scanned.some(a=>kind(a)==='split'))out.warnings.push('框内含图中文字和黑色线条，均由彩色机整块打印。先确认两机定位偏差小于留白，避免重叠。');
   if(scanned.some(a=>a.dpi<+$('dpi').value))out.warnings.push('部分大幅面页面的分析精度受画布上限约束。请放大复核细线，输出保留原图。');
-  if(docLayers)out.warnings.push('文件包含可选图层，已禁用分区套印。请按相同图层状态打印。');
+  const changed=scanned.filter(a=>overrides[a.index]==='split');
+  const pages=items=>items.slice(0,10).map(a=>a.index).join('、')+(items.length>10?' 等':'');
+  const invalid=changed.filter(a=>!a.custom?.ok);
+  if(invalid.length)out.warnings.push('第 '+pages(invalid)+' 页的手动框未通过重新检查，暂按整页彩色打印。请打开页面调整。');
+  const outside=changed.filter(a=>kind(a)==='split'&&a.custom.outsideColor);
+  if(outside.length)out.warnings.push('第 '+pages(outside)+' 页框外有彩色内容，将交给黑白机。请在驱动中选黑白模式。');
+  if(docLayers)out.warnings.push('文件包含可选图层，已停用自动分区。手动套印时请确保两遍图层状态一致。');
   const a=scanned[0],mismatch=b=>Math.abs(b.widthPt-a.widthPt)>1||Math.abs(b.heightPt-a.heightPt)>1;
   if(scanned.some(mismatch))out.warnings.push('检测到纸张尺寸或朝向不同，跨机传纸无法保证对齐。请先按纸型和方向分批处理。');
   out.conf=conf;out.warnings=[...new Set(out.warnings)];return out;
@@ -295,7 +309,7 @@ function refresh(){
 const perPage=8;
 const list=()=>filter==='all'?scanned:scanned.filter(a=>kind(a)===filter);
 function zones(a){
-  return a.rects.map(q=>`<span class="zone" style="left:${q.x*100}%;top:${q.y*100}%;width:${q.w*100}%;height:${q.h*100}%"></span>`).join('');
+  return layout(a).rects.map(q=>`<span class="zone" style="left:${q.x*100}%;top:${q.y*100}%;width:${q.w*100}%;height:${q.h*100}%"></span>`).join('');
 }
 function drawGrid(){
   const counts={all:scanned.length,bw:0,color:0,split:0,blank:0};
@@ -367,7 +381,8 @@ async function exportJobs(n){
   const o=busy('export','正在读取原始内容流…');$('source').scrollIntoView({block:'nearest'});
   try{
     if(file.size>=64*1024*1024)freeReader();
-    const blob=await runJob({source:file,jobs,single:!!n,infos:scanned.map(a=>({rects:a.rects,annotations:a.annotations})),...(!n?manifest():{})},o);
+    const infos=scanned.map(a=>{const {rects,annotations}=layout(a);return {rects,annotations}});
+    const blob=await runJob({source:file,jobs,single:!!n,infos,...(!n?manifest():{})},o);
     ensure(o);download(blob,stem()+'-'+(n?jobs[0].name:'分印包.zip'));toast('已生成 '+formatSize(blob)+' 的打印'+(n?'文件':'包'));
   }catch(e){if(job===o)warn('导出失败。'+e.message+' 可尝试减少每批张数并按步骤单独下载。')}
   finally{idle(o)}
@@ -394,6 +409,7 @@ function annotationSummary(a,can){
     (a.nativeMarks?'<br>其中 '+a.nativeMarks+' 个边框或图标由阅读器生成，请核对打印预览。':'');
 }
 const manualOptions=`<option value="">自动识别</option><option value="color">整页彩色</option><option value="bw">整页黑白</option>`;
+let editor;
 async function inspect(n){
   if(!doc){
     if(job)return;
@@ -402,49 +418,39 @@ async function inspect(n){
     catch(e){if(o===job)warn('无法打开预览。'+e.message);return}
     finally{idle(o)}
   }
-  const a=scanned[n-1],token=++renderId;
-  preview=n;
-  const can=kind(a)==='split',auto=a.kind==='split'&&!$('split').checked?'color':a.kind;
-  modal('第 '+n+' 页 / 共 '+scanned.length+' 页',`<div class="viewer">
-   <div class="paper"><span class="spinner"></span></div>
-   <div><div class="row"><button class="square" id="priorPage" aria-label="前一页" ${n===1?'disabled':''}>${icon('prev')}</button>${chip(kind(a))}<button class="square" id="laterPage" aria-label="后一页" ${n===scanned.length?'disabled':''}>${icon('next')}</button></div>
-   <p class="explain">${(a.widthPt*25.4/72).toFixed(1)} × ${(a.heightPt*25.4/72).toFixed(1)} mm<br>分析精度 ${a.dpi} dpi · 位图 ${a.images} 个<br>最大色差 ${a.maxChroma} / 255${annotationSummary(a,can)}</p>
-   <p class="explain">${can?reasons.isolated:overrides[n]?'已手动指定。自动识别为'+names[auto]+'。':a.kind==='split'?'整块套印已关闭。':reasons[a.reason]||''}</p>
-   ${can?'<label>预览内容<select id="viewPart"><option value="zones">套印边界</option><option value="color">彩色机印刷区</option><option value="bw">黑白机印刷区</option><option value="orig">原页</option></select></label><hr>':''}
-   <label>指定打印方式<select id="override">${manualOptions}</select></label>
-   <p class="explain">若将彩色页指定为黑白，请在驱动中选择黑白印刷。</p><button class="primary" id="applyPage">完成</button></div></div>`,true);
-  $('override').value=overrides[n]||'';
-  $('override').onchange=()=>{if($('override').value)overrides[n]=$('override').value;else delete overrides[n];refresh();inspect(n)};
-  $('applyPage').onclick=close;
-  $('priorPage').onclick=()=>inspect(n-1);$('laterPage').onclick=()=>inspect(n+1);
-  const host=document.querySelector('.paper');
-  try{
-    const page=await doc.getPage(n);
-    const {cv}=await paint(page,165,false);page.cleanup();
-    if(token!==renderId||!$('modal').open)return;
-    host.innerHTML='<div class="proof"></div>';const proof=host.firstChild;
-    proof.append(cv);
-    if(can){
-      proof.insertAdjacentHTML('beforeend',zones(a));
-      $('viewPart').onchange=()=>{
-        const mode=$('viewPart').value;
-        proof.className='proof '+mode;
-        cv.style.clipPath=mode==='color'?'url(#inkMask)':'';
-        all('.zone',proof).forEach(el=>el.hidden=mode==='orig'||mode==='color');
-      };
-      proof.insertAdjacentHTML('beforeend',`<svg width="0" height="0" style="position:absolute"><defs><clipPath clipPathUnits="objectBoundingBox" id="inkMask">${a.rects.map(q=>`<rect x="${q.x}" y="${q.y}" width="${q.w}" height="${q.h}"/>`).join('')}</clipPath></defs></svg>`);
-      proof.style.backgroundColor='#fff';
+  const a=scanned[n-1],token=++renderId,opts=JSON.parse(configKey);
+  const workerURL=await url('scan');
+  if(token!==renderId)return;
+  editor?.destroy();
+  editor=PrintBoxEditor.open({
+    page:a,total:scanned.length,initialMode:overrides[n]||'',enabled:$('split').checked,
+    layers:docLayers,opts,modal,icon,chip,reasons,annotationSummary,workerURL,
+    save(mode,custom,next){
+      if(token!==renderId||!$('modal').open)return;
+      if(mode)overrides[n]=mode;else delete overrides[n];
+      if(custom)a.custom=custom;else delete a.custom;
+      refresh();
+      if(next)inspect(next);else close();
     }
-  }catch(e){host.textContent='预览失败。'+e.message}
+  });
+  let page;
+  try{
+    page=await doc.getPage(n);
+    const items=await page.getAnnotations({intent:'print'});
+    if(token!==renderId)return;
+    const r=await paint(page,opts.dpi,true,items);
+    if(token!==renderId||!$('modal').open){r.cv.width=0;return}
+    editor.attach(r);
+  }catch(e){if(token===renderId)editor.fail('预览失败。'+e.message)}
+  finally{page?.cleanup()}
 }
-$('modal').addEventListener('close',()=>{preview=0;renderId++;$('modalContent').replaceChildren()});
-$('modal').addEventListener('keydown',e=>{if(!preview||e.target.tagName==='SELECT')return;
-  if(e.key==='ArrowLeft'&&preview>1)inspect(preview-1);
-  if(e.key==='ArrowRight'&&preview<scanned.length)inspect(preview+1);
+$('modal').addEventListener('close',()=>{
+  if($('modal').open)return;
+  editor?.destroy();editor=null;renderId++;$('modalContent').replaceChildren();
 });
 $('batch').onclick=()=>{
   modal('批量指定打印方式',`<label>原文件页码<input type="text" id="range" placeholder="例如 1, 3-6, 12"></label><label class="field">打印方式<select id="batchType">${manualOptions}</select></label><p class="explain">选择自动识别可恢复原有判断。指定黑白页时请同时在驱动中选择黑白模式。</p><div id="badRange" role="alert" class="notice" hidden></div><div class="row action"><button id="autoAll" class="link">全部恢复自动</button><button class="primary push" id="applyBatch">应用</button></div>`);
-  $('autoAll').onclick=()=>{overrides={};close();refresh()};
+  $('autoAll').onclick=()=>{overrides={};for(const a of scanned)delete a.custom;close();refresh()};
   $('applyBatch').onclick=()=>{
     const values=new Set();
     for(const part of $('range').value.trim().replace(/\s*[-–—~至]\s*/g,'-').split(/[,，、\s]+/)){
@@ -452,7 +458,7 @@ $('batch').onclick=()=>{
       if(!m||lo<1||hi>scanned.length||hi<lo){txt('badRange','请检查页码，范围应在 1 至 '+scanned.length+' 之间。');show('badRange');return}
       for(let i=lo;i<=hi;i++)values.add(i);
     }
-    for(const i of values){if($('batchType').value)overrides[i]=$('batchType').value;else delete overrides[i]}
+    for(const i of values){if($('batchType').value)overrides[i]=$('batchType').value;else delete overrides[i];delete scanned[i-1].custom}
     close();refresh();
   };
 };
@@ -500,6 +506,8 @@ $('help').onclick=()=>{
   modal('使用说明',`<h3>1　先校准，再放入同规格纸张</h3>
   <p>在“走纸校准”中确认两机进出纸方向。黑白机和彩色机可各自支持或不支持自动双面。切换“成品模式”决定原稿每一页占一张纸还是两页共用一张纸。只需印一面时会自动改用单面作业。</p>
   <h3>2　复核颜色和套印区</h3>
+  <p>点击任意页面，在“套印边界”里拖出新框，拖动框内区域移动，拖动边角缩放。选中框后可按毫米输入位置和尺寸，或用 Delete 删除。删掉最后一个框会改为整页黑白。“恢复自动”只重置当前页。</p>
+  <p>完成或换页时保存。点右上角 × 取消当前页尚未保存的修改。多个框不能重叠，不能切开可见批注或墨迹。框外的彩色内容会交给黑白机，请用两种印刷区预览复核。</p>
   <p>识别依据是 PDF 在白底上的打印外观，涵盖文字、矢量与位图。绿色矩形整块印彩色，框外印黑白，框线不输出。程序会合并距离不足的区域，尽量保持位图完整。找不到充分留白时整页印彩色。通栏扫描图通常不分区。</p>
   <p>默认最小净空 6 mm，需大于两机最大相对定位偏差并保留余量。浅色、专色、叠印效果、细线和扫描噪声可能影响识别。点击缩略图复核，必要时选择整页彩色。调整留白、阈值、精度后需重新识别。</p>
   <h3>3　按编号逐份打印</h3>

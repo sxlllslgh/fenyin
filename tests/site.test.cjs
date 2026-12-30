@@ -28,6 +28,27 @@ test('Pages root is self-contained and has no PDF or source tree',()=>{
   new vm.Script(source('scan'));
   new vm.Script(html.match(/<script>\s*([\s\S]*?)<\/script>/)[1]);
 });
+test('editor worker reuses one page, identifies stale frames on rescan and honors the new gap',()=>{
+  let reply;
+  const ctx=vm.createContext({onmessage:null,postMessage:msg=>reply=msg});
+  vm.runInContext(source('scan'),ctx);
+  const data=new Uint8Array(100*100*3).fill(255);
+  data.set([255,0,0],3*3010);
+  data.set([0,0,0],3*3020);
+  const raster={data,width:100,height:100,widthPt:100*72/25.4,heightPt:100*72/25.4};
+  const rects=[{x:0,y:0,w:.15,h:.7}],opts={gapMm:6,annotations:[]};
+  ctx.onmessage({data:{edit:true,raster,opts,rects,revision:1}});
+  assert.equal(reply.result.ok,true);
+  assert.equal(reply.result.outsideColor,false);
+  ctx.onmessage({data:{edit:true,rects:[{x:.15,y:0,w:.8,h:1}],revision:2}});
+  assert.equal(reply.revision,2);
+  assert.equal(reply.result.outsideColor,true);
+  for(const gapMm of [12,6]){
+    ctx.onmessage({data:{raster,opts:{...opts,gapMm,savedRects:rects}}});
+    assert.equal(reply.result.custom.ok,gapMm===6);
+    assert.deepEqual(reply.result.custom.rects,rects);
+  }
+});
 test('embedded PDF worker generates and reopens a reordered calibration document',async()=>{
   const ctx=vm.createContext({setTimeout,clearTimeout,console,performance,TextEncoder,TextDecoder,Blob,atob,btoa,
     onmessage:null,postMessage:()=>{}});

@@ -274,9 +274,9 @@
               suffix ||= ctx.register(ctx.stream('\nQ\n'));
               const resolved = original.Contents();
               const body = resolved instanceof PDFArray ? resolved.asArray() : contents ? [contents] : [];
-              // A page made entirely of annotations can legally omit /Contents.
-              if ((!body.length && !target.Annots()?.size()) ||
-                  !body.every(v => src.context.lookup(v) instanceof PDFRawStream))
+              // A blank or annotation-only page can legally omit /Contents.
+              // A user-drawn frame may leave an entire pass without any ink.
+              if (!body.every(v => src.context.lookup(v) instanceof PDFRawStream))
                 throw new Error('缺少有效的原始内容流，无法套印。');
               target.set(N('Contents'), ctx.obj([start, ...body.map(copy), suffix]));
             }
