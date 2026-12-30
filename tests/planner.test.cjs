@@ -19,10 +19,10 @@ function simulate(kinds, options) {
     assert.equal(++actions, pass.index);
     assert.ok(pass.load.length > 0 && pass.mode.length > 0);
     const machine = options[pass.printer] || {};
-    const input = (pass.duplex && machine.duplexInput) || machine.input || 'down';
+    const input = (pass.duplex && machine.duplexInput) || machine.input || 'up';
     const output = (pass.duplex && machine.duplexOutput) || machine.output || 'down';
     const feed = (pass.duplex && machine.duplexFeed) || machine.feed || 'top';
-    const stack = (pass.duplex && machine.duplexStack) || machine.stack || 'top';
+    const stack = (pass.duplex && machine.duplexStack) || machine.stack || 'bottom';
     if (pass.duplex) {
       assert.notEqual(machine.duplex, false);
       assert.equal(stride, 2);
@@ -131,6 +131,23 @@ test('all 4^5 page assignments, with and without segmentation, and mode-specific
     assert.ok(groups.blanks <= whole.blanks);
     assert.ok(groups.paperFeeds <= whole.paperFeeds);
   }
+});
+
+test('face-up feed and bottom stacking keep nine source pages paired across all three passes', () => {
+  const pages = ['bw','bw','bw','split','split','split','split','bw','split'];
+  const job = simulate(pages, {bw:{duplex:false}, color:{duplex:true}});
+  assert.deepEqual(job.passes.map(p => [p.printer,p.side]), [
+    ['bw','front'], ['bw','back'], ['color','both']
+  ]);
+  for (const p of job.passes) {
+    assert.deepEqual([p.input,p.output,p.feed,p.stack], ['up','down','top','bottom']);
+    assert.equal(p.flip, false);
+  }
+  assert.deepEqual(job.passes.map(p => p.pages.map(slot => slot.page)), [
+    [9,7,5,3,1],
+    [null,8,6,4,2],
+    [9,null,7,null,5,6,null,4,null,null]
+  ]);
 });
 
 test('one-sided demand avoids unnecessary duplex blanks and machine switches', () => {

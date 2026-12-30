@@ -15,6 +15,7 @@
   const MASK = new Map([['bw', 1], ['color', 4], ['split', 5], ['blank', 0]]);
   const FACES = ['up', 'down'];
   const ENDS = ['top', 'bottom'];
+  const defaultPaperPath = Object.freeze({input:'up', output:'down', feed:'top', stack:'bottom'});
   function valid(value, fallback, values, field) {
     if (value === undefined) return fallback;
     if (!values.includes(value)) throw new TypeError('无效的打印选项 ' + field);
@@ -24,10 +25,10 @@
     return valid(value, fallback, [true, false], field);
   }
   function machine(raw = {}) {
-    const input = valid(raw.input, 'down', FACES, 'input');
-    const output = valid(raw.output, 'down', FACES, 'output');
-    const feed = valid(raw.feed, 'top', ENDS, 'feed');
-    const stack = valid(raw.stack, 'top', ENDS, 'stack');
+    const input = valid(raw.input, defaultPaperPath.input, FACES, 'input');
+    const output = valid(raw.output, defaultPaperPath.output, FACES, 'output');
+    const feed = valid(raw.feed, defaultPaperPath.feed, ENDS, 'feed');
+    const stack = valid(raw.stack, defaultPaperPath.stack, ENDS, 'stack');
     return {
       duplex: bool(raw.duplex, true, 'duplex'),
       single: {input, output, feed, stack},
@@ -202,5 +203,5 @@
       paperFeeds, turns, warnings};
   }
 
-  return Object.freeze({plan});
+  return Object.freeze({plan, defaultPaperPath});
 });

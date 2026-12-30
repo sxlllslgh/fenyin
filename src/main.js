@@ -213,7 +213,7 @@ async function analyze(source,same=false){
     }
   }finally{w?.terminate();idle(o)}
 }
-function device(){return {input:'down',output:'down',feed:'top',stack:'top',head:'unknown'}}
+function device(){return {...PrintPlanner.defaultPaperPath,head:'unknown'}}
 const defaultPath=()=>({bw:device(),color:device()});
 let paths=defaultPath();
 $('machines').innerHTML=Object.keys(labels).map(k=>`<label class="machine"><span class="ic ${k}">${icon('print')}</span>${labels[k]}<input type="checkbox" role="switch" aria-label="${labels[k]}自动双面" class="push" id="${k}" ${k==='bw'?'checked':''}></label>`).join('');

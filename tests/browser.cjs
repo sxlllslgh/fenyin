@@ -41,7 +41,23 @@ async function make(){
     const d=await PDFDocument.load(await dl('#cal'+n));
     assert.equal(d.getPageCount(),n*2);
   }
-  await click('#toPaths');await select('[data-machine=color][data-pref=input]','up');await click('#savePath');
+  const pathDefaults={input:'up',output:'down',feed:'top',stack:'bottom',
+    duplexInput:'',duplexOutput:'',duplexFeed:'',duplexStack:''};
+  const checkPaths=async(changes={})=>{
+    for(const machine of ['bw','color']){
+      const values=await p.locator('select[data-machine='+machine+']').evaluateAll(els=>
+        Object.fromEntries(els.map(el=>[el.dataset.pref,el.value])));
+      for(const [key,value] of Object.entries({...pathDefaults,...changes[machine]}))
+        assert.equal(values[key],value,machine+' '+key);
+    }
+  };
+  await click('#toPaths');await checkPaths();
+  await select('[data-machine=color][data-pref=input]','down');
+  await select('[data-machine=bw][data-pref=stack]','top');
+  await click('#modal details summary');await select('[data-machine=color][data-pref=duplexStack]','top');
+  await click('#savePath');await click('#pathSettings');
+  await checkPaths({color:{input:'down',duplexStack:'top'},bw:{stack:'top'}});
+  await click('#close');await click('#reset');await click('#pathSettings');await checkPaths();await click('#savePath');
   await click('#demo');await wait();
   const cards=()=>p.locator('#grid .chip').allTextContents();
   assert.deepEqual(await cards(),['彩色','黑白','套印','彩色','黑白','套印','黑白','空白']);

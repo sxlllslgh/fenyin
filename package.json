@@ -1,7 +1,7 @@
 {
   "name": "fenyin",
   "description": "本地识别 PDF 颜色、划分套印区并编排单双面打印顺序的单页应用",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "scripts": {
     "build": "node build.cjs",
