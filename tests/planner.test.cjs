@@ -22,7 +22,7 @@ function simulate(kinds, options) {
     const input = (pass.duplex && machine.duplexInput) || machine.input || 'up';
     const output = (pass.duplex && machine.duplexOutput) || machine.output || 'down';
     const feed = (pass.duplex && machine.duplexFeed) || machine.feed || 'top';
-    const stack = (pass.duplex && machine.duplexStack) || machine.stack || 'bottom';
+    const stack = (pass.duplex && machine.duplexStack) || machine.stack || 'top';
     if (pass.duplex) {
       assert.notEqual(machine.duplex, false);
       assert.equal(stride, 2);
@@ -133,16 +133,31 @@ test('all 4^5 page assignments, with and without segmentation, and mode-specific
   }
 });
 
-test('face-up feed and bottom stacking keep nine source pages paired across all three passes', () => {
+test('default top stacking keeps nine source pages paired across all three passes', () => {
   const pages = ['bw','bw','bw','split','split','split','split','bw','split'];
   const job = simulate(pages, {bw:{duplex:false}, color:{duplex:true}});
   assert.deepEqual(job.passes.map(p => [p.printer,p.side]), [
     ['bw','front'], ['bw','back'], ['color','both']
   ]);
   for (const p of job.passes) {
-    assert.deepEqual([p.input,p.output,p.feed,p.stack], ['up','down','top','bottom']);
+    assert.deepEqual([p.input,p.output,p.feed,p.stack], ['up','down','top','top']);
     assert.equal(p.flip, false);
   }
+  assert.deepEqual(job.passes.map(p => p.pages.map(slot => slot.page)), [
+    [1,3,5,7,9],
+    [null,8,6,4,2],
+    [null,null,null,4,5,6,7,null,9,null]
+  ]);
+  // Printed folios start at 2. The last sheet out of pass one is fed first.
+  const [front,back] = job.passes.map(p => p.pages.map(slot => slot.page && slot.page + 1));
+  assert.deepEqual(front.reverse().map((n,i) => [n,back[i]]), [
+    [10,null],[8,9],[6,7],[4,5],[2,3]
+  ]);
+});
+
+test('both machines can still override stacking and inherit it for duplex', () => {
+  const pages = ['bw','bw','bw','split','split','split','split','bw','split'];
+  const job = simulate(pages, {bw:{duplex:false,stack:'bottom'}, color:{duplex:true,stack:'bottom'}});
   assert.deepEqual(job.passes.map(p => p.pages.map(slot => slot.page)), [
     [9,7,5,3,1],
     [null,8,6,4,2],

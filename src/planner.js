@@ -15,7 +15,7 @@
   const MASK = new Map([['bw', 1], ['color', 4], ['split', 5], ['blank', 0]]);
   const FACES = ['up', 'down'];
   const ENDS = ['top', 'bottom'];
-  const defaultPaperPath = Object.freeze({input:'up', output:'down', feed:'top', stack:'bottom'});
+  const defaultPaperPath = Object.freeze({input:'up', output:'down', feed:'top', stack:'top'});
   function valid(value, fallback, values, field) {
     if (value === undefined) return fallback;
     if (!values.includes(value)) throw new TypeError('无效的打印选项 ' + field);
